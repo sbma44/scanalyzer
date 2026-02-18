@@ -32,6 +32,7 @@ from .organizer import (
     build_output_dir,
     compute_delete_after_date,
     delete_original,
+    move_to_subfolder,
     place_file,
     unique_path,
 )
@@ -124,6 +125,15 @@ def _process_one(doc: db.sqlite3.Row) -> None:
 
         result = classify(content)
 
+        # If the document contains no date, fall back to the file's creation
+        # time (i.e. when it was scanned). st_birthtime is available on macOS;
+        # other platforms fall back to mtime.
+        if result.detected_date is None:
+            stat = Path(original_path).stat()
+            ts = getattr(stat, "st_birthtime", None) or stat.st_mtime
+            result.detected_date = datetime.fromtimestamp(ts).strftime("%Y%m%d")
+            log.debug("[%d] No document date found; using file timestamp: %s", doc_id, result.detected_date)
+
         output_filename = build_filename(
             detected_date=result.detected_date,
             family_members=result.family_members,
@@ -152,14 +162,25 @@ def _process_one(doc: db.sqlite3.Row) -> None:
             delete_after_date=delete_after_date,
         )
 
-        # Group by document type (may move the file again)
-        type_id, subfolder = assign_document_type(
-            doc_id=doc_id,
-            result=result,
-            current_output_path=str(dest),
-        )
+        # Group into a subfolder.
+        # Member-organized categories (e.g. art): one subfolder per family member,
+        # no document-type grouping.  All other categories use the type-grouper.
+        if result.category in settings.member_organized_categories_list:
+            subfolder = None
+            if result.family_members:
+                subfolder = result.family_members[0].lower()
+                member_dir = build_output_dir(result.category, subfolder)
+                new_path = move_to_subfolder(str(dest), member_dir)
+                db.update_output_path(doc_id, new_path.name, str(new_path))
+            type_id = None
+        else:
+            type_id, subfolder = assign_document_type(
+                doc_id=doc_id,
+                result=result,
+                current_output_path=str(dest),
+            )
 
-        # Persist the document_type_id
+        # Persist the document_type_id (None for member-organized categories)
         db.set_document_type(doc_id, type_id)
 
         # Re-read the (possibly updated) output path

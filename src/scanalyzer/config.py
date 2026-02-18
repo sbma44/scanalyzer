@@ -3,6 +3,7 @@ Configuration loaded from environment variables / .env file.
 """
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Optional
 
@@ -53,12 +54,41 @@ class Settings(BaseSettings):
     llm_max_image_pages: int = 3
 
     # ── Family ───────────────────────────────────────────────────────────────
-    # Comma-separated list of family member names for the LLM to recognise
+    # Supports two formats:
+    #   Simple:  FAMILY_MEMBERS=Tom,Steph,James
+    #   Grouped: FAMILY_MEMBERS=(Tom,Thomas,Tommy),(Steph,Stephanie),(James,Win)
+    # In grouped format the first name is canonical; aliases are shown to the LLM
+    # and detected names are normalised back to the canonical form in output.
     family_members: str = ""
 
     @property
+    def family_members_groups(self) -> list[list[str]]:
+        """Returns a list of alias groups; the first name in each group is canonical."""
+        raw = self.family_members.strip()
+        if not raw:
+            return []
+        if "(" in raw:
+            groups = []
+            for match in re.finditer(r"\(([^)]+)\)", raw):
+                names = [n.strip() for n in match.group(1).split(",") if n.strip()]
+                if names:
+                    groups.append(names)
+            return groups
+        # Flat format: each name is its own single-element group
+        return [[n.strip()] for n in raw.split(",") if n.strip()]
+
+    @property
     def family_members_list(self) -> list[str]:
-        return [m.strip() for m in self.family_members.split(",") if m.strip()]
+        """Returns the canonical (first) name for each family member."""
+        return [group[0] for group in self.family_members_groups]
+
+    def canonical_name(self, name: str) -> str | None:
+        """Map a detected name (any alias) to its canonical name, or None if not found."""
+        name_lower = name.lower().strip()
+        for group in self.family_members_groups:
+            if any(alias.lower() == name_lower for alias in group):
+                return group[0]
+        return None
 
     # ── Folders ───────────────────────────────────────────────────────────────
     input_folder: str = "/data/input"
@@ -89,6 +119,64 @@ class Settings(BaseSettings):
 
     # ── Database ──────────────────────────────────────────────────────────────
     db_path: str = "/data/scanalyzer.db"
+
+    # ── Organisation ──────────────────────────────────────────────────────────
+    # Semicolon-separated category definitions used to bootstrap top-level
+    # output folders and constrain LLM classification.
+    # Format:
+    #   STARTER_CATEGORIES=home:Household documents;school:School paperwork;art
+    # Category descriptions are optional but recommended.
+    starter_categories: str = (
+        "car:Vehicle ownership and maintenance documents;"
+        "house:Home, property, and utility documents;"
+        "dental:Dental care and insurance documents;"
+        "medical:General healthcare and insurance documents;"
+        "school:School paperwork and student records;"
+        "art:Children artwork and creative projects;"
+        "misc:Fallback for anything that does not fit other categories"
+    )
+
+    @property
+    def starter_categories_list(self) -> list[tuple[str, str]]:
+        """
+        Returns ordered (category, description) pairs parsed from STARTER_CATEGORIES.
+        Invalid/empty entries are ignored. Ensures `misc` always exists.
+        """
+        parsed: list[tuple[str, str]] = []
+        seen: set[str] = set()
+
+        for raw_entry in self.starter_categories.split(";"):
+            entry = raw_entry.strip()
+            if not entry:
+                continue
+
+            raw_name, sep, raw_desc = entry.partition(":")
+            name = re.sub(r"[^\w-]+", "_", raw_name.strip().lower()).strip("_")
+            if not name or name in seen:
+                continue
+
+            desc = raw_desc.strip() if sep else ""
+            parsed.append((name, desc))
+            seen.add(name)
+
+        if "misc" not in seen:
+            parsed.append(("misc", "Fallback for anything that does not fit other categories"))
+
+        return parsed
+
+    @property
+    def starter_category_names(self) -> list[str]:
+        return [name for name, _ in self.starter_categories_list]
+
+    # Categories listed here are organised by detected family member rather than
+    # by document type.  A subfolder is created per member (e.g. art/ellie/);
+    # documents with no detected member stay in the category root.
+    # The type-grouper is skipped entirely for these categories.
+    member_organized_categories: str = "art"
+
+    @property
+    def member_organized_categories_list(self) -> list[str]:
+        return [c.strip().lower() for c in self.member_organized_categories.split(",") if c.strip()]
 
     # ── Logging ───────────────────────────────────────────────────────────────
     log_level: LogLevel = LogLevel.INFO

@@ -22,10 +22,6 @@ log = logging.getLogger(__name__)
 
 # ── Result type ────────────────────────────────────────────────────────────────
 
-VALID_CATEGORIES = {
-    "car", "house", "dental", "medical", "school", "art", "misc"
-}
-
 
 @dataclass
 class ClassificationResult:
@@ -91,13 +87,15 @@ You are a document classification assistant. You will be given the content of a
 scanned family document. Your job is to extract structured metadata from it.
 
 Family members to watch for: {family_members}
+Available categories:
+{category_options}
 
 Respond ONLY with a JSON object — no markdown, no explanation — with these fields:
 
 {{
   "detected_date": "<YYYYMMDD or null>",
   "family_members": ["<name>", ...],
-  "category": "<one of: car, house, dental, medical, school, art, misc>",
+  "category": "<one of: {category_names}>",
   "description": "<snake_case, ≤5 words describing the document>",
   "doc_type_name": "<human-readable document type, e.g. 'Anthem EOB'>",
   "doc_type_signature": "<1-2 sentence description of what makes this type of document \
@@ -150,7 +148,7 @@ def _build_user_message_images(content: PDFContent) -> HumanMessage:
     for b64 in content.page_images_b64:
         parts.append({
             "type": "image_url",
-            "image_url": {"url": f"data:image/png;base64,{b64}"},
+            "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
         })
 
     return HumanMessage(content=parts)
@@ -165,12 +163,25 @@ def classify(content: PDFContent) -> ClassificationResult:
     """
     llm = get_llm()
 
-    family_str = (
-        ", ".join(settings.family_members_list)
-        if settings.family_members_list
-        else "(none configured — extract any names you see)"
+    valid_categories = settings.starter_category_names
+    category_options = "\n".join(
+        f"- {name}: {desc}" if desc else f"- {name}"
+        for name, desc in settings.starter_categories_list
     )
-    system_msg = SystemMessage(content=_SYSTEM_PROMPT.format(family_members=family_str))
+
+    groups = settings.family_members_groups
+    if groups:
+        # Show all aliases to the LLM so it can match any variant in the document
+        family_str = ", ".join("/".join(aliases) for aliases in groups)
+    else:
+        family_str = "(none configured — extract any names you see)"
+    system_msg = SystemMessage(
+        content=_SYSTEM_PROMPT.format(
+            family_members=family_str,
+            category_names=", ".join(valid_categories),
+            category_options=category_options,
+        )
+    )
 
     if content.is_image_based:
         user_msg = _build_user_message_images(content)
@@ -189,10 +200,22 @@ def classify(content: PDFContent) -> ClassificationResult:
     response = llm.invoke([system_msg, user_msg])
     raw = response.content if hasattr(response, "content") else str(response)
 
-    return _parse_response(raw)
+    result = _parse_response(raw, valid_categories)
+
+    # Normalise any alias the LLM detected back to its canonical name, and deduplicate
+    normalised: list[str] = []
+    seen: set[str] = set()
+    for name in result.family_members:
+        canonical = settings.canonical_name(name) or name
+        if canonical not in seen:
+            seen.add(canonical)
+            normalised.append(canonical)
+    result.family_members = normalised
+
+    return result
 
 
-def _parse_response(raw: str) -> ClassificationResult:
+def _parse_response(raw: str, valid_categories: list[str]) -> ClassificationResult:
     """Parse the LLM JSON response, tolerating minor formatting noise."""
     # Strip any accidental markdown code fences
     clean = re.sub(r"```(?:json)?|```", "", raw).strip()
@@ -213,8 +236,8 @@ def _parse_response(raw: str) -> ClassificationResult:
         detected_date = None  # discard malformed dates
 
     category = str(data.get("category", "misc")).lower()
-    if category not in VALID_CATEGORIES:
-        category = "misc"
+    if category not in valid_categories:
+        category = "misc" if "misc" in valid_categories else valid_categories[0]
 
     family_members = [
         str(m) for m in (data.get("family_members") or [])

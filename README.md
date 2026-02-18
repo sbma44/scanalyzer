@@ -12,7 +12,7 @@ grouped by document type.
 3. **Classifies** each document with a multimodal LLM:
    - Detects the document date.
    - Identifies which family members are mentioned.
-   - Assigns a category (`car`, `house`, `dental`, `medical`, `school`, `art`, `misc`).
+   - Assigns a category (from your configured `STARTER_CATEGORIES` list).
    - Generates a short snake_case description.
    - Produces a "type signature" used to group recurring document types.
 4. **Renames** the file: `YYYYMMDD_member1_member2_description.pdf`
@@ -96,6 +96,22 @@ docker logs -f scanalyzer
 ## Configuration reference
 
 See [`.env.example`](.env.example) — every option is documented there.
+
+### Starter categories
+
+Use `STARTER_CATEGORIES` in `.env` to define your top-level output folders and
+the category list used by the classifier.
+
+Format:
+
+```sh
+STARTER_CATEGORIES=home:Household docs;school:School records;art:Artwork;scouts:Scouting docs;vehicles:Car and maintenance;medical:Healthcare;misc:Fallback
+```
+
+Notes:
+- Descriptions are optional but recommended; they help the LLM classify more accurately.
+- Categories are created under `OUTPUT_FOLDER` at startup.
+- `misc` is always available as a fallback category.
 
 ## Database
 

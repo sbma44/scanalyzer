@@ -25,6 +25,10 @@ log = logging.getLogger(__name__)
 # Minimum characters of extracted text before we consider a page "text-based"
 _MIN_TEXT_CHARS = 100
 
+# Anthropic (and most providers) cap individual images at 5 MB
+_MAX_IMAGE_BYTES = 5 * 1024 * 1024
+_RENDER_DPI = 150
+
 
 @dataclass
 class PDFContent:
@@ -100,11 +104,18 @@ def _extract_content(doc: fitz.Document, name: str) -> PDFContent:
     images_b64: list[str] = []
     for page_idx in pages_to_render:
         page = doc[page_idx]
-        # 150 DPI is a good balance of quality vs token cost
-        mat = fitz.Matrix(150 / 72, 150 / 72)
-        pix = page.get_pixmap(matrix=mat, colorspace=fitz.csRGB)
-        png_bytes = pix.tobytes("png")
-        b64 = base64.standard_b64encode(png_bytes).decode()
+        # Render as JPEG (far smaller than PNG for scanned images).
+        # If the result still exceeds the API's 5 MB limit, reduce DPI and retry.
+        dpi = _RENDER_DPI
+        while True:
+            mat = fitz.Matrix(dpi / 72, dpi / 72)
+            pix = page.get_pixmap(matrix=mat, colorspace=fitz.csRGB)
+            jpeg_bytes = pix.tobytes("jpeg", jpg_quality=85)
+            if len(jpeg_bytes) <= _MAX_IMAGE_BYTES or dpi <= 50:
+                break
+            dpi = int(dpi * 0.7)
+            log.debug("'%s': page %d too large at %d DPI, retrying at %d DPI", name, page_idx, int(dpi / 0.7), dpi)
+        b64 = base64.standard_b64encode(jpeg_bytes).decode()
         images_b64.append(b64)
 
     return PDFContent(text=full_text, page_images_b64=images_b64)

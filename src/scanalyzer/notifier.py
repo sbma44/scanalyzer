@@ -25,10 +25,6 @@ def send_failure_email(
     Send a failure notification email.  Silently skips if email is not
     configured (smtp_user / smtp_password / notify_email not set).
     """
-    if not settings.email_enabled:
-        log.debug("Email not configured — skipping failure notification")
-        return
-
     subject = f"[scanalyzer] Failed to process '{filename}'"
 
     if retry_count >= max_retries:
@@ -54,7 +50,7 @@ def send_failure_email(
         {footer}
     """).strip()
 
-    _send(subject, body)
+    _send(subject, body, log_level=logging.WARNING)
 
 
 def send_success_summary(
@@ -65,10 +61,7 @@ def send_success_summary(
     detected_date: str | None,
     family_members: list[str],
 ) -> None:
-    """Optional success notification — only sent if notify_email is configured."""
-    if not settings.email_enabled:
-        return
-
+    """Send a success notification, or log to console if email is not configured."""
     subject = f"[scanalyzer] Processed '{filename}'"
     members_str = ", ".join(family_members) if family_members else "—"
 
@@ -83,10 +76,14 @@ def send_success_summary(
         Members:    {members_str}
     """).strip()
 
-    _send(subject, body)
+    _send(subject, body, log_level=logging.INFO)
 
 
-def _send(subject: str, body: str) -> None:
+def _send(subject: str, body: str, log_level: int = logging.INFO) -> None:
+    if not settings.email_enabled:
+        log.log(log_level, "[notification] %s\n%s", subject, body)
+        return
+
     msg = MIMEText(body, "plain", "utf-8")
     msg["Subject"] = subject
     msg["From"] = settings.smtp_user
